@@ -531,7 +531,10 @@
       txt = fit.lifestyleLevel < 0.05
         ? 'Diet + sun provide no vitamin D, so the level decays from the measured ' + fit.target.toFixed(1) + ' ng/mL.'
         : 'These inputs can only sustain ~' + fit.lifestyleLevel.toFixed(1) + ' ng/mL (' + what + ' \u00d7' +
-          fit.factor.toFixed(2) + ' is the limit), so the level drifts from the measured ' + fit.target.toFixed(1) + '.';
+          fit.factor.toFixed(2) + ' is the limit), so the level drifts from the measured ' + fit.target.toFixed(1) + '.' +
+          (fit.mode !== 'exposure' && fit.target > fit.lifestyleLevel
+            ? ' Most of a normal intake is already converted, so a higher level is better explained by more sun + diet than entered.'
+            : '');
     }
     return txt;
   }

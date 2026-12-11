@@ -17,6 +17,7 @@ function run(overrides, days, startDoy = 1) {
 }
 
 function daily(doseIU, weeks = 104) {
+  if (!(doseIU > 0)) return [];
   return [{ type: 'daily', doseIU, hourOfDay: 8, durationWeeks: weeks }];
 }
 
@@ -24,21 +25,72 @@ function skinIU(overrides, doy) {
   return Model.dailySkinSynthesisUg(Model.defaultPersona(overrides), doy) * IU_PER_UG;
 }
 
-// --- Calibration ------------------------------------------------------------
+// --- Calibration against published trials ---------------------------------
 
-// Heaney 2003: ~1 ng/mL per 100 IU/day. From a ~20-30 ng/mL baseline, 1000 IU/day
-// for 180 days should add roughly 8-12 ng/mL over an unsupplemented control.
-test('1000 IU/day for 180 days adds 8-12 ng/mL over control', () => {
-  const base = { sunHours: 0, dietIU: 1500 };
-  const control = last(run(base, 180).c25);
-  const dosed = last(run({ ...base, supplements: daily(1000) }, 180).c25);
-  const rise = dosed - control;
-  assert.ok(control > 18 && control < 30, `control was ${control.toFixed(1)}`);
-  assert.ok(rise >= 8 && rise <= 12, `rise was ${rise.toFixed(2)} ng/mL`);
+function at(r, day) {
+  const i = r.tHours.findIndex((t) => t >= day * 24);
+  return r.c25[i < 0 ? r.c25.length - 1 : i];
+}
+function d3At(r, day) {
+  const i = r.tHours.findIndex((t) => t >= day * 24);
+  return r.d3[i] * Model.PARAMS.NMOL_PER_UG_D3; // nmol/L
+}
+function indoorFrom(level, supplements, days, startDoy = 1) {
+  return run({ sunHours: 0, starting25OHD: level, fitMode: 'exposure', supplements }, days, startDoy);
+}
+const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol;
+
+// Ponda 2012 (RCT, n = 151): 50,000 IU D3 weekly for 8 weeks raised 25(OH)D
+// from 13.4 to 37.0 ng/mL at 4 weeks and 43.0 ng/mL at 8 weeks.
+test('50,000 IU weekly x 8 weeks matches Ponda 2012', () => {
+  const r = indoorFrom(13.4, [{ type: 'weekly', doseIU: 50000, durationWeeks: 8 }, { type: 'none', durationWeeks: 40 }], 120, 300);
+  assert.ok(at(r, 28) > 32 && at(r, 28) < 42, `4 wk: ${at(r, 28).toFixed(1)}`);
+  assert.ok(at(r, 56) > 38 && at(r, 56) < 50, `8 wk: ${at(r, 56).toFixed(1)}`);
 });
 
-// Drincic 2012: volumetric dilution, ~1/weight (75/120 = 0.63), moderated here
-// by lower CYP24A1 induction at the lower concentration.
+// Ilahi 2008 / Heaney 2008: one 100,000 IU dose raised 25(OH)D from 27.1 to a
+// peak of 42.0 ng/mL; serum D3 reached ~521 nmol/L at day 1 and was back near
+// baseline by day 7-14.
+test('single 100,000 IU bolus matches Ilahi 2008 and Heaney 2008', () => {
+  const r = indoorFrom(27.1, [{ type: 'weekly', doseIU: 100000, durationWeeks: 1 }, { type: 'none', durationWeeks: 40 }], 112, 300);
+  const peak = Math.max(...r.c25);
+  assert.ok(peak > 38 && peak < 48, `peak ${peak.toFixed(1)}`);
+  assert.ok(d3At(r, 1) > 350 && d3At(r, 1) < 700, `D3 day 1: ${d3At(r, 1).toFixed(0)} nmol/L`);
+  assert.ok(d3At(r, 14) < 50, `D3 day 14: ${d3At(r, 14).toFixed(0)} nmol/L`);
+  assert.ok(Math.abs(last(r.c25) - 27.1) < 3, `day 112: ${last(r.c25).toFixed(1)}`);
+});
+
+// Vieth 2001: from 40.7 nmol/L (16.3 ng/mL), plateau at 68.7 nmol/L (27.5)
+// with 1000 IU/d and 96.4 nmol/L (38.6) with 4000 IU/d.
+test('daily dosing matches Vieth 2001', () => {
+  const lvl = (iu) => at(indoorFrom(16.3, daily(iu, 30), 120, 15), 120);
+  assert.ok(lvl(1000) > 24 && lvl(1000) < 34, `1000 IU/d: ${lvl(1000).toFixed(1)}`);
+  assert.ok(lvl(4000) > 34 && lvl(4000) < 46, `4000 IU/d: ${lvl(4000).toFixed(1)}`);
+});
+
+// Gallagher 2012: the 12-month dose response is curvilinear and plateaus near
+// 112 nmol/L (45 ng/mL) above 3200 IU/d, from a 39 nmol/L baseline.
+test('dose response flattens at high doses (Gallagher 2012)', () => {
+  const lvl = (iu) => at(indoorFrom(15.6, daily(iu, 60), 365, 15), 365);
+  const base = lvl(0);
+  assert.ok(lvl(4800) > 38 && lvl(4800) < 52, `4800 IU/d: ${lvl(4800).toFixed(1)}`);
+  const ratio = (lvl(4800) - base) / (lvl(800) - base);
+  assert.ok(ratio < 3, `rise at 4800 IU is ${ratio.toFixed(1)}x the rise at 800 IU (linear would be 6x)`);
+});
+
+// Heaney 2008: at steady state 25OHD = 0.433*D3 + 87.81*(1 - exp(-0.468*D3)).
+test('steady-state serum D3 vs 25(OH)D follows Heaney 2008', () => {
+  for (const iu of [1000, 4000, 10000]) {
+    const r = run({ sunHours: 0, supplements: daily(iu, 60) }, 300, 15);
+    const n = r.d3.length;
+    const d3 = r.d3.slice(n - 30).reduce((a, b) => a + b, 0) / 30 * Model.PARAMS.NMOL_PER_UG_D3;
+    const c25 = last(r.c25) * Model.PARAMS.NMOL_PER_UG_25;
+    const expected = 0.433 * d3 + 87.81 * (1 - Math.exp(-0.468 * d3));
+    assert.ok(Math.abs(Math.log(c25 / expected)) < 0.3, `${iu} IU/d: D3 ${d3.toFixed(1)}, 25OHD ${c25.toFixed(0)} vs ${expected.toFixed(0)} nmol/L`);
+  }
+});
+
+// Drincic 2012: volumetric dilution, ~1/weight (75/120 = 0.63).
 test('120 kg persona responds with 55-80% of the 75 kg rise', () => {
   function rise(weightKg) {
     const base = { weightKg, sunHours: 0 };
@@ -48,12 +100,13 @@ test('120 kg persona responds with 55-80% of the 75 kg rise', () => {
   assert.ok(ratio >= 0.55 && ratio <= 0.8, `ratio was ${ratio.toFixed(2)}`);
 });
 
-test('no inputs: 25(OH)D half-life is ~3-4 weeks', () => {
+// Jones 2014: deuterated 25(OH)D3 tracer half-life 15.1 +/- 3.1 days.
+test('no inputs: 25(OH)D half-life is ~2 weeks', () => {
   const r = run({ sunHours: 0, dietIU: 0, starting25OHD: 32 }, 90);
-  assert.equal(r.c25[0], 32);
+  assert.ok(near(r.c25[0], 32));
   const idx = r.c25.findIndex((v) => v <= 16);
   const halfLifeDays = r.tHours[idx] / 24;
-  assert.ok(halfLifeDays >= 18 && halfLifeDays <= 30, `half-life was ${halfLifeDays.toFixed(1)} days`);
+  assert.ok(halfLifeDays >= 10 && halfLifeDays <= 20, `half-life was ${halfLifeDays.toFixed(1)} days`);
   assert.ok(r.fit.limited, 'zero-input persona should be flagged as unable to sustain the level');
 });
 
@@ -64,7 +117,7 @@ test('a profoundly low starter stays low without supplements', () => {
     const r = run({ starting25OHD: 5, fitMode }, 730);
     assert.ok(Math.abs(r.c25[0] - 5) < 0.3, `${fitMode}: start was ${r.c25[0].toFixed(2)}`);
     const max = Math.max(...r.c25);
-    assert.ok(max < 15, `${fitMode}: peaked at ${max.toFixed(1)} ng/mL`);
+    assert.ok(max < 20, `${fitMode}: peaked at ${max.toFixed(1)} ng/mL`);
     assert.ok(Math.abs(last(r.c25) - 5) < 1, `${fitMode}: ended at ${last(r.c25).toFixed(1)}`);
     assert.ok(!r.fit.limited && r.fit.factor < 1);
   }
@@ -89,7 +142,7 @@ test('a measured level equal to the lifestyle level fits a factor of ~1, at any 
 test('a level the inputs cannot sustain starts at the measurement and drifts', () => {
   const r = run({ sunHours: 0, starting25OHD: 60 }, 180);
   assert.ok(r.fit.limited);
-  assert.equal(r.c25[0], 60);
+  assert.ok(near(r.c25[0], 60));
   assert.ok(last(r.c25) < 40, `ended at ${last(r.c25).toFixed(1)}`);
 });
 

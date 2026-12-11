@@ -91,3 +91,31 @@ const rl = run({
   ]
 }, 365);
 console.log([0, 28, 56, 90, 180, 365].map((d) => `day ${d}: ${f(at(rl, d))}`).join('  '));
+
+console.log('\n=== Scenario H: validation against published trials (indoor, 75 kg, measured baseline, sun + diet fit) ===');
+function d3nmol(r, day) {
+  const i = r.tHours.findIndex((t) => t >= day * 24);
+  return r.d3[i] * Model.PARAMS.NMOL_PER_UG_D3;
+}
+const indoor = (level, supplements, days, startDoy) =>
+  run({ sunHours: 0, starting25OHD: level, fitMode: 'exposure', supplements }, days, startDoy);
+const once = (iu) => [{ type: 'weekly', doseIU: iu, hourOfDay: 8, durationWeeks: 1 }, { type: 'none', durationWeeks: 60 }];
+let rv = indoor(13.4, [{ type: 'weekly', doseIU: 50000, hourOfDay: 8, durationWeeks: 8 }, { type: 'none', durationWeeks: 40 }], 120, 300);
+console.log(`Ponda 2012, 50,000 IU/wk x 8 wk from 13.4: wk 4 ${f(at(rv, 28))} (obs 37.0), wk 8 ${f(at(rv, 56))} (obs 43.0)`);
+rv = indoor(11.4, [{ type: 'weekly', doseIU: 50000, hourOfDay: 8, durationWeeks: 8 }, { type: 'none', durationWeeks: 40 }], 120, 300);
+console.log(`Khawaja 2016, 50,000 IU/wk x 8 wk from 11.4: wk 8 ${f(at(rv, 56))} (obs 51.2)`);
+rv = indoor(27.1, once(100000), 112, 300);
+const pk = Math.max(...rv.c25);
+console.log(`Ilahi 2008, 100,000 IU once from 27.1: peak ${f(pk)} on day ${f(rv.tHours[rv.c25.indexOf(pk)] / 24, 0)} (obs 42.0), day 112 ${f(at(rv, 112))} (obs ~baseline)`);
+console.log(`Heaney 2008, same dose: serum D3 day 1 ${f(d3nmol(rv, 1), 0)} nmol/L (obs 521), day 7 ${f(d3nmol(rv, 7), 0)}, day 14 ${f(d3nmol(rv, 14), 0)} (obs near baseline by day 7-14)`);
+for (const [iu, obs] of [[1000, 27.5], [4000, 38.6]]) {
+  rv = indoor(16.3, daily(iu, 30), 120, 15);
+  console.log(`Vieth 2001, ${iu} IU/d from 16.3, 4 mo: ${f(at(rv, 120))} (obs plateau ${obs})`);
+}
+for (const iu of [800, 2400, 4800]) {
+  rv = indoor(15.6, daily(iu, 60), 365, 15);
+  console.log(`Gallagher 2012, ${iu} IU/d from 15.6, 12 mo: ${f(at(rv, 365))}${iu === 4800 ? ' (obs plateau ~45)' : ''}`);
+}
+rv = run({ sunHours: 0, dietIU: 0, starting25OHD: 12 }, 60);
+const hl = rv.tHours[rv.c25.findIndex((v) => v <= 6)] / 24;
+console.log(`Jones 2014, 25(OH)D3 tracer half-life: model ${f(hl)} days (obs 15.1 +/- 3.1)`);
