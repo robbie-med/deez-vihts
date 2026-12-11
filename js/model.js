@@ -24,7 +24,8 @@
   var PARAMS = {
     // Conversion factors
     IU_PER_UG: 40,
-    NMOL_PER_UG: 2.5, // 1 ug = 2.5 nmol for D3 and 25OHD
+    NMOL_PER_UG_D3: 2.600, // cholecalciferol, MW 384.6 g/mol
+    NMOL_PER_UG_25: 2.496, // 25(OH)D3, MW 400.6 g/mol (1 ng/mL = 2.496 nmol/L)
 
     // Gut absorption
     KA: 0.1, // /h
@@ -40,22 +41,32 @@
     S_EQ_NMOL: 1250, // whole-body plateau, young skin (~20,000 IU per 1 MED, Holick)
     K_ISO: 0.03, // /h lumped isomerization + transfer to blood (serum D3 peaks ~1 day post-UV)
 
-    // D3 distribution and disposal (reference 75 kg adult)
-    V_C_D3: 15.5, // L
-    CL_D3: 10.0, // L/h non-25-hydroxylation disposal (sets ~1/6 conversion at low doses)
+    // D3 distribution and disposal (reference 75 kg adult). Calibrated so a
+    // 100,000 IU oral dose gives serum D3 of ~520 nmol/L at day 1, back near
+    // baseline by day 7-14, with a ~1 day half-life (Heaney 2008).
+    V_C_D3: 8.1, // L
+    CL_D3: 0.19, // L/h disposal other than 25-hydroxylation (storage, catabolism)
 
-    // Saturable 25-hydroxylation (CYP2R1)
-    VMAX_25: 100, // nmol/h
-    KM_25: 50, // nmol/L
+    // 25-hydroxylation: a high-affinity, low-capacity pathway (CYP2R1) that
+    // saturates at serum D3 of a few nmol/L, plus a low-affinity linear
+    // pathway (CYP27A1). Reproduces the steady-state relation of Heaney 2008,
+    // 25OHD = 0.433*D3 + 87.8*(1 - exp(-0.468*D3)) nmol/L, and with it the
+    // flattening dose response (Vieth 2001, Gallagher 2012) and the blunted
+    // response to large boluses (Ilahi 2008, Ponda 2012).
+    VMAX_25: 1.76, // nmol/h
+    KM_25: 1.7, // nmol/L serum D3
+    K_LIN_25: 0.011, // L/h
 
     // 25OHD distribution (L)
     V_C_25: 4.35,
     V_P_25: 6.87,
     Q_25: 0.0507, // L/h
 
-    // 25OHD elimination: CYP24A1 indirect response + basal
-    CL_OTHER: 0.0075, // L/h
-    CL_CYP24_MAX: 0.0075, // L/h
+    // 25OHD elimination: CYP24A1 indirect response + basal. Total clearance
+    // gives the ~15 day half-life of a deuterated 25(OH)D3 tracer at 25OHD of
+    // 29-69 nmol/L (Jones 2014).
+    CL_OTHER: 0.020, // L/h
+    CL_CYP24_MAX: 0.0022, // L/h
     K_OUT: 0.020, // /h enzyme turnover (t1/2 ~35 h)
     H_MIN: 0.10,
     H_MAX: 1.00,
@@ -67,10 +78,11 @@
     WEIGHT_REF: 75,
 
     // Individual response factor bounds (multiplier on the fraction of D3 that
-    // is 25-hydroxylated). The upper bound is where non-hydroxylation disposal
-    // would reach zero.
+    // is 25-hydroxylated). Most of a low D3 input is already 25-hydroxylated,
+    // so the factor can exceed 1 only slightly; kinetics() caps it where
+    // non-hydroxylation disposal would reach zero.
     RESPONSE_MIN: 0.02,
-    RESPONSE_MAX: 5.5,
+    RESPONSE_MAX: 1.1,
     EXPOSURE_MIN: 0,
     EXPOSURE_MAX: 20,
 
@@ -171,7 +183,7 @@
       var tEnd = Math.min((currentDay + durationDays) * 24, horizon);
 
       for (var t = t0; t < tEnd; t += step) {
-        events.push({ tHours: t, iu: s.doseIU, nmol: (s.doseIU / PARAMS.IU_PER_UG) * PARAMS.NMOL_PER_UG });
+        events.push({ tHours: t, iu: s.doseIU, nmol: (s.doseIU / PARAMS.IU_PER_UG) * PARAMS.NMOL_PER_UG_D3 });
       }
 
       currentDay += durationDays;
@@ -190,8 +202,9 @@
 
     // Linear-regime conversion fraction is k25 / (k25 + CL_D3); scale it by r
     // by adjusting the competing disposal pathway, which keeps mass balance.
-    var k25 = PARAMS.VMAX_25 / PARAMS.KM_25;
+    var k25 = PARAMS.VMAX_25 / PARAMS.KM_25 + PARAMS.K_LIN_25;
     var fRef = k25 / (k25 + PARAMS.CL_D3);
+    r = Math.min(r, 0.98 / fRef);
     var clD3 = k25 * (1 / (r * fRef) - 1);
 
     var env = persona.envOpts || {};
@@ -202,10 +215,11 @@
       w: w,
       response: r,
       exposure: e,
-      dietRate: e * (persona.dietIU || 0) / PARAMS.IU_PER_UG * PARAMS.NMOL_PER_UG / 24,
+      dietRate: e * (persona.dietIU || 0) / PARAMS.IU_PER_UG * PARAMS.NMOL_PER_UG_D3 / 24,
       V_C_D3: PARAMS.V_C_D3 * w,
       CL_D3: clD3 * w,
-      VMAX_25: PARAMS.VMAX_25 * w,
+      VMAX_25: PARAMS.VMAX_25,
+      K_LIN_25: PARAMS.K_LIN_25,
       V_C_25: PARAMS.V_C_25 * w,
       V_P_25: PARAMS.V_P_25 * w,
       Q_25: PARAMS.Q_25 * w,
@@ -270,7 +284,7 @@
     // concentration) and competing disposal, integrated exactly over the step
     // because low response factors make this pathway fast.
     var c_d3 = state.D3_c / k.V_C_D3;
-    var cl25 = k.VMAX_25 / (PARAMS.KM_25 + c_d3); // L/h
+    var cl25 = k.VMAX_25 / (PARAMS.KM_25 + c_d3) + k.K_LIN_25; // L/h
     var kel = (cl25 + k.CL_D3) / k.V_C_D3;
     var d3Decay = Math.exp(-kel * dt);
     var d3In = into_d3 * dt + skinDelivered;
@@ -296,7 +310,7 @@
   }
 
   function serumNgml(state, k) {
-    return (state.C25_c / k.V_C_25) / PARAMS.NMOL_PER_UG;
+    return (state.C25_c / k.V_C_25) / PARAMS.NMOL_PER_UG_25;
   }
 
   // Run the persona's baseline lifestyle (diet + sun, no supplements) for two
@@ -342,7 +356,7 @@
     // start from the measured level anyway and let the model move it.
     var limited = Math.abs(c - target) > 0.25;
     if (limited) {
-      var c25c = target * PARAMS.NMOL_PER_UG;
+      var c25c = target * PARAMS.NMOL_PER_UG_25;
       state.C25_c = c25c * k.V_C_25;
       state.C25_p = c25c * k.V_P_25;
       state.E = PARAMS.H_MIN + (PARAMS.H_MAX - PARAMS.H_MIN) * Math.pow(c25c, PARAMS.GAMMA) /
@@ -395,7 +409,7 @@
       var dayIndex = Math.floor(t / 24 + 1e-9);
 
       if (dayIndex !== currentDay) {
-        if (currentDay >= 0) dailySkinUg.push(dailySkinTotal / PARAMS.NMOL_PER_UG);
+        if (currentDay >= 0) dailySkinUg.push(dailySkinTotal / PARAMS.NMOL_PER_UG_D3);
         currentDay = dayIndex;
         dailySkinTotal = 0;
       }
@@ -408,13 +422,13 @@
       if (i % sampleEverySteps === 0 || i === nSteps || forced[i]) {
         tHours.push(t);
         c25.push(serumNgml(state, k));
-        d3.push((state.D3_c / k.V_C_D3) / PARAMS.NMOL_PER_UG);
+        d3.push((state.D3_c / k.V_C_D3) / PARAMS.NMOL_PER_UG_D3);
       }
       if (i === nSteps) break;
 
       dailySkinTotal += step(state, k, doyAt(startDoy, dayIndex), t - dayIndex * 24, dt);
     }
-    if (dailySkinUg.length < Math.ceil(days)) dailySkinUg.push(dailySkinTotal / PARAMS.NMOL_PER_UG);
+    if (dailySkinUg.length < Math.ceil(days)) dailySkinUg.push(dailySkinTotal / PARAMS.NMOL_PER_UG_D3);
 
     return { tHours: tHours, c25: c25, d3: d3, doses: events, dailySkinUg: dailySkinUg };
   }
@@ -470,7 +484,7 @@
         total += skinStep(state, skinDrive(k, doy, h, dt), dt);
       }
     }
-    return total / PARAMS.NMOL_PER_UG;
+    return total / PARAMS.NMOL_PER_UG_D3;
   }
 
   var Model = {
